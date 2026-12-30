@@ -8,6 +8,7 @@ import android.media.ExifInterface
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Environment
+import android.os.StatFs
 import android.provider.MediaStore
 import android.util.LruCache
 import org.json.JSONArray
@@ -159,6 +160,42 @@ class PhotoStore(context: Context) {
             ?.sortedByDescending { it.dateMillis }
             ?.toList()
             ?: emptyList()
+
+    // ==================== 存储空间统计与缓存管理 ====================
+
+    /** 相册媒体占用：返回（文件数量，总字节数） */
+    fun photosDiskUsage(): Pair<Int, Long> {
+        val files = photosDir.listFiles { f -> f.isFile && !f.name.startsWith(".") } ?: return 0 to 0L
+        return files.size to files.sumOf { it.length() }
+    }
+
+    /** 回收站占用：返回（文件数量，总字节数） */
+    fun trashDiskUsage(): Pair<Int, Long> {
+        val files = trashDir.listFiles { f -> f.isFile && !f.name.startsWith(".") } ?: return 0 to 0L
+        return files.size to files.sumOf { it.length() }
+    }
+
+    /** 解码后的缩略图 / 大图内存缓存当前占用（字节） */
+    fun memoryCacheBytes(): Long = bitmapCache.size().toLong() * 1024L
+
+    /** 清空内存中的缩略图 / 大图缓存（不影响磁盘文件） */
+    fun clearMemoryCache() {
+        bitmapCache.evictAll()
+    }
+
+    /** 应用私有存储所在分区的可用空间（字节） */
+    fun storageFreeBytes(): Long = try {
+        StatFs(appContext.filesDir.absolutePath).availableBytes
+    } catch (_: Exception) {
+        0L
+    }
+
+    /** 应用私有存储所在分区的总空间（字节） */
+    fun storageTotalBytes(): Long = try {
+        StatFs(appContext.filesDir.absolutePath).totalBytes
+    } catch (_: Exception) {
+        0L
+    }
 
     fun photoDate(name: String): Long =
         if (isValidPhotoName(name)) File(photosDir, name).lastModified() else 0L

@@ -47,6 +47,7 @@ class LanServer(
     private var serverSocket: ServerSocket? = null
 
     private val sseClients = CopyOnWriteArrayList<SseClient>()
+    private val clientPermits = java.util.concurrent.Semaphore(MAX_CONCURRENT_CLIENTS)
 
     private class SseClient(val socket: Socket, val out: OutputStream) {
         @Synchronized
@@ -207,6 +208,14 @@ class LanServer(
             } catch (_: Exception) {
                 break
             }
+            // 并发连接上限：避免局域网内异常/恶意客户端大量建连导致线程与内存耗尽
+            if (!clientPermits.tryAcquire()) {
+                try {
+                    client.close()
+                } catch (_: Exception) {
+                }
+                continue
+            }
             try {
                 findWifiNetwork()?.bindSocket(client)
             } catch (_: Exception) {
@@ -218,6 +227,7 @@ class LanServer(
                     } catch (e: Exception) {
                         e.printStackTrace()
                     } finally {
+                        clientPermits.release()
                         try {
                             client.close()
                         } catch (_: Exception) {
@@ -2300,6 +2310,7 @@ h1{margin:0;font-size:24px}
         private const val DEFAULT_PORT = 8080
         private const val THUMB_SIZE = 480
         private const val MAX_HEADER_BYTES = 64 * 1024
+        private const val MAX_CONCURRENT_CLIENTS = 48
         private const val MAX_API_BODY_BYTES = 1024 * 1024
         private const val MAX_UPLOAD_BYTES = 500L * 1024 * 1024
         private const val AUTH_COOKIE = "photolistxw_pin"

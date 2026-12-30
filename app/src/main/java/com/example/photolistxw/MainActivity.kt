@@ -18,7 +18,6 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -28,6 +27,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.rememberTransformableState
+import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -35,6 +36,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -77,6 +79,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -88,6 +91,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -95,6 +99,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
@@ -102,6 +107,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -263,6 +269,7 @@ fun PhotoListXWApp() {
     var showLanDialog by remember { mutableStateOf(false) }
     var showTrashDialog by remember { mutableStateOf(false) }
     var showDupDialog by remember { mutableStateOf(false) }
+    var showStorageDialog by remember { mutableStateOf(false) }
     var pinEnabled by rememberSaveable { mutableStateOf(false) }
     var draftPin by rememberSaveable { mutableStateOf(LanShareService.generatePin()) }
 
@@ -413,10 +420,14 @@ fun PhotoListXWApp() {
                         onPhotosChanged = { refreshAll(pushToPc = true) },
                         onLanShare = { showLanDialog = true },
                         onOpenTrash = {
-                            trashItems = store.listTrash()
-                            showTrashDialog = true
+                            scope.launch {
+                                withContext(Dispatchers.IO) { store.purgeExpiredTrash() }
+                                trashItems = store.listTrash()
+                                showTrashDialog = true
+                            }
                         },
-                        onOpenDuplicates = { showDupDialog = true }
+                        onOpenDuplicates = { showDupDialog = true },
+                        onOpenStorage = { showStorageDialog = true }
                     )
 
                     AppDestinations.COLLECTIONS -> CollectionsScreen(
@@ -429,8 +440,11 @@ fun PhotoListXWApp() {
                         onOpen = { names, index -> viewer = ViewerState(names, index) },
                         onUploadClick = { openPicker() },
                         onOpenTrash = {
-                            trashItems = store.listTrash()
-                            showTrashDialog = true
+                            scope.launch {
+                                withContext(Dispatchers.IO) { store.purgeExpiredTrash() }
+                                trashItems = store.listTrash()
+                                showTrashDialog = true
+                            }
                         },
                         onAlbumsChanged = { refreshAll(pushToPc = true) }
                     )
@@ -553,6 +567,22 @@ fun PhotoListXWApp() {
             onDismiss = { showDupDialog = false }
         )
     }
+
+    // 存储空间与缓存管理弹窗
+    if (showStorageDialog) {
+        StorageDialog(
+            store = store,
+            onOpenTrash = {
+                showStorageDialog = false
+                scope.launch {
+                    withContext(Dispatchers.IO) { store.purgeExpiredTrash() }
+                    trashItems = store.listTrash()
+                    showTrashDialog = true
+                }
+            },
+            onDismiss = { showStorageDialog = false }
+        )
+    }
 }
 
 // ==================== 照片页（OPPO 相册风格：大标题 + 搜索 + 更多 + 时间线分组） ====================
@@ -574,6 +604,7 @@ private fun AlbumScreen(
     onLanShare: () -> Unit,
     onOpenTrash: () -> Unit,
     onOpenDuplicates: () -> Unit,
+    onOpenStorage: () -> Unit,
 ) {
     var searchActive by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
@@ -622,7 +653,8 @@ private fun AlbumScreen(
                 onSelectMode = { selecting = true; selected = emptySet() },
                 onLanShare = onLanShare,
                 onOpenTrash = onOpenTrash,
-                onOpenDuplicates = onOpenDuplicates
+                onOpenDuplicates = onOpenDuplicates,
+                onOpenStorage = onOpenStorage
             )
         }
 
@@ -775,6 +807,7 @@ private fun PhotoTopBar(
     onLanShare: () -> Unit,
     onOpenTrash: () -> Unit,
     onOpenDuplicates: () -> Unit,
+    onOpenStorage: () -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     Row(
@@ -815,6 +848,10 @@ private fun PhotoTopBar(
                 DropdownMenuItem(
                     text = { Text(if (trashCount > 0) "回收站 ($trashCount)" else "回收站") },
                     onClick = { menuOpen = false; onOpenTrash() }
+                )
+                DropdownMenuItem(
+                    text = { Text("存储与缓存") },
+                    onClick = { menuOpen = false; onOpenStorage() }
                 )
                 DropdownMenuItem(
                     text = { Text("多选管理") },
@@ -1916,6 +1953,12 @@ private fun PhotoViewer(
         val isFavorite = currentName in favorites
         var confirmDelete by remember { mutableStateOf(false) }
         var showInfo by remember { mutableStateOf(false) }
+        // 当前图片是否处于放大状态：放大时禁用 Pager 横向翻页，让单指拖动用于平移图片
+        var pageZoomed by remember { mutableStateOf(false) }
+
+        LaunchedEffect(pagerState.currentPage) {
+            pageZoomed = false
+        }
 
         LaunchedEffect(names.size) {
             if (names.isNotEmpty() && pagerState.currentPage > names.lastIndex) {
@@ -1930,9 +1973,15 @@ private fun PhotoViewer(
         ) {
             HorizontalPager(
                 state = pagerState,
+                userScrollEnabled = !pageZoomed,
                 modifier = Modifier.fillMaxSize()
             ) { page ->
-                FullMedia(store = store, name = names[page], isActive = (page == safeIndex))
+                FullMedia(
+                    store = store,
+                    name = names[page],
+                    isActive = (page == safeIndex),
+                    onZoomChanged = { pageZoomed = it }
+                )
             }
 
             // 顶部 / 底部渐变遮罩，提升文字与按钮可读性
@@ -2077,7 +2126,12 @@ private fun PhotoViewer(
 }
 
 @Composable
-private fun FullMedia(store: PhotoStore, name: String, isActive: Boolean) {
+private fun FullMedia(
+    store: PhotoStore,
+    name: String,
+    isActive: Boolean,
+    onZoomChanged: (Boolean) -> Unit,
+) {
     val isVideo = remember(name) { store.isVideo(name) }
     if (isVideo) {
         key(name) {
@@ -2100,17 +2154,21 @@ private fun FullMedia(store: PhotoStore, name: String, isActive: Boolean) {
                         modifier = Modifier.fillMaxSize()
                     )
                 } else {
-                    FullPhoto(store = store, name = name)
+                    FullPhoto(store = store, name = name, onZoomChanged = onZoomChanged)
                 }
             }
         }
     } else {
-        FullPhoto(store = store, name = name)
+        FullPhoto(store = store, name = name, onZoomChanged = onZoomChanged)
     }
 }
 
 @Composable
-private fun FullPhoto(store: PhotoStore, name: String) {
+private fun FullPhoto(
+    store: PhotoStore,
+    name: String,
+    onZoomChanged: (Boolean) -> Unit,
+) {
     val fileStamp = remember(name, store.photoDate(name)) { store.photoDate(name) }
     key(name, fileStamp) {
         val bitmap by produceState(
@@ -2122,14 +2180,41 @@ private fun FullPhoto(store: PhotoStore, name: String) {
                 value = withContext(Dispatchers.IO) { store.loadBitmap(name, FULL_SIZE) }?.asImageBitmap()
             }
         }
-        var zoomed by remember { mutableStateOf(false) }
-        val scale by animateFloatAsState(
-            targetValue = if (zoomed) 2.2f else 1f,
-            label = "zoom"
-        )
+        // 手势缩放状态：1x ~ 4x 双指捏合、放大后单指拖动平移、双击在 1x / 2.5x 间切换
+        var scale by remember(name) { mutableFloatStateOf(1f) }
+        var offset by remember(name) { mutableStateOf(Offset.Zero) }
+        var containerSize by remember { mutableStateOf(IntSize.Zero) }
+
+        fun clampOffset(raw: Offset, s: Float): Offset {
+            if (containerSize.width == 0 || containerSize.height == 0) return Offset.Zero
+            val maxX = containerSize.width * (s - 1f) / 2f
+            val maxY = containerSize.height * (s - 1f) / 2f
+            return Offset(raw.x.coerceIn(-maxX, maxX), raw.y.coerceIn(-maxY, maxY))
+        }
+
+       fun resetZoom() {
+            scale = 1f
+            offset = Offset.Zero
+            onZoomChanged(false)
+        }
+
+        val transformState = rememberTransformableState { zoomChange, panChange, _ ->
+            val newScale = (scale * zoomChange).coerceIn(1f, 4f)
+            if (newScale <= 1.001f) {
+                scale = 1f
+                offset = Offset.Zero
+                onZoomChanged(false)
+            } else {
+                scale = newScale
+                offset = clampOffset(offset + panChange, newScale)
+                onZoomChanged(true)
+            }
+        }
 
         Box(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .onSizeChanged { containerSize = it },
             contentAlignment = Alignment.Center
         ) {
             val bmp = bitmap
@@ -2145,9 +2230,22 @@ private fun FullPhoto(store: PhotoStore, name: String) {
                         .graphicsLayer {
                             scaleX = scale
                             scaleY = scale
+                            translationX = offset.x
+                            translationY = offset.y
                         }
-                        .pointerInput(Unit) {
-                            detectTapGestures(onDoubleTap = { zoomed = !zoomed })
+                        .transformable(state = transformState, canPan = { scale > 1.001f })
+                        .pointerInput(name) {
+                            detectTapGestures(
+                                onDoubleTap = {
+                                    if (scale > 1.01f) {
+                                        resetZoom()
+                                    } else {
+                                        scale = 2.5f
+                                        offset = Offset.Zero
+                                        onZoomChanged(true)
+                                    }
+                                }
+                            )
                         }
                 )
             }
@@ -2220,6 +2318,135 @@ private fun ViewerBarAction(
 }
 
 // ==================== 回收站 / 查重 / EXIF 详情 / 移动相册 弹窗 ====================
+
+private data class StorageStats(
+    val photoCount: Int,
+    val photoBytes: Long,
+    val trashCount: Int,
+    val trashBytes: Long,
+    val cacheBytes: Long,
+    val freeBytes: Long,
+    val totalBytes: Long,
+)
+
+/** 存储空间与缓存管理弹窗：统计相册 / 回收站 / 内存缓存 / 手机可用空间，并可一键清理缓存或进入回收站 */
+@Composable
+private fun StorageDialog(
+    store: PhotoStore,
+    onOpenTrash: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var stats by remember { mutableStateOf<StorageStats?>(null) }
+
+    fun loadStats() {
+        scope.launch {
+            stats = withContext(Dispatchers.IO) {
+                val p = store.photosDiskUsage()
+                val t = store.trashDiskUsage()
+                StorageStats(
+                    photoCount = p.first,
+                    photoBytes = p.second,
+                    trashCount = t.first,
+                    trashBytes = t.second,
+                    cacheBytes = store.memoryCacheBytes(),
+                    freeBytes = store.storageFreeBytes(),
+                    totalBytes = store.storageTotalBytes(),
+                )
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) { loadStats() }
+
+    AlertDialog(
+        shape = PhotoListXWDialogShape,
+        onDismissRequest = onDismiss,
+        title = { Text("存储与缓存") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                val s = stats
+                if (s == null) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.5.dp)
+                        Spacer(Modifier.width(10.dp))
+                        Text("正在统计存储占用…", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                } else {
+                    StorageRow("照片与视频", "共 ${s.photoCount} 项 · ${formatBytes(s.photoBytes)}")
+                    StorageRow("回收站", "共 ${s.trashCount} 项 · ${formatBytes(s.trashBytes)}（30 天自动清理）")
+                    StorageRow("缩略图内存缓存", formatBytes(s.cacheBytes))
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                    StorageRow(
+                        "手机可用空间",
+                        "${formatBytes(s.freeBytes)} / 共 ${formatBytes(s.totalBytes)}"
+                    )
+                    val usedFraction = if (s.totalBytes > 0L) {
+                        (1f - s.freeBytes.toFloat() / s.totalBytes.toFloat()).coerceIn(0f, 1f)
+                    } else 0f
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(8.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .fillMaxWidth(usedFraction)
+                                .clip(RoundedCornerShape(50))
+                                .background(
+                                    Brush.horizontalGradient(
+                                        listOf(
+                                            MaterialTheme.colorScheme.primary,
+                                            MaterialTheme.colorScheme.secondary,
+                                        )
+                                    )
+                                )
+                        )
+                    }
+                    Text(
+                        text = "照片保存在应用私有目录 filesDir/photos，不占用系统公共相册空间；点击「存相册」才会导出到 Pictures/Photo-ListXW。",
+                        fontSize = 11.sp,
+                        lineHeight = 16.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(onClick = {
+                            store.clearMemoryCache()
+                            Toast.makeText(context, "已清理内存缓存", Toast.LENGTH_SHORT).show()
+                            loadStats()
+                        }) { Text("清理内存缓存") }
+                        TextButton(onClick = onOpenTrash) { Text("打开回收站") }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("关闭") }
+        }
+    )
+}
+
+@Composable
+private fun StorageRow(label: String, value: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface)
+        Text(
+            text = value,
+            fontSize = 12.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.End,
+            modifier = Modifier.padding(start = 12.dp)
+        )
+    }
+}
 
 @Composable
 private fun TrashDialog(
